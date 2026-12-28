@@ -1,4 +1,4 @@
-package main
+package bottles
 
 import (
 	"bufio"
@@ -15,6 +15,10 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"unity-renderer-switcher/internal/cli"
+	"unity-renderer-switcher/internal/fsutil"
+	"unity-renderer-switcher/internal/unity"
 )
 
 const flagD3D11 = "-force-d3d11"
@@ -41,7 +45,7 @@ type programHit struct {
 	node *yaml.Node
 }
 
-func runBottles(args []string) int {
+func Run(args []string) int {
 	if len(args) == 0 {
 		return runBottlesInteractive()
 	}
@@ -66,7 +70,7 @@ func runBottlesInteractive() int {
 	fmt.Println("4. 退出")
 	var action string
 	for {
-		choice := strings.TrimSpace(prompt(reader, "选择 1-4 [默认 1]: "))
+		choice := strings.TrimSpace(cli.Prompt(reader, "选择 1-4 [默认 1]: "))
 		if choice == "" {
 			choice = "1"
 		}
@@ -85,14 +89,14 @@ func runBottlesInteractive() int {
 		}
 		break
 	}
-	game, ok := askInteractiveGame(reader)
+	game, ok := cli.AskInteractiveGame(reader)
 	if !ok {
 		return 3
 	}
 	return runBottlesAction(bottlesOptions{
 		game:   game,
 		action: action,
-		bottle: askBottleName(reader),
+		bottle: cli.AskBottleName(reader),
 	})
 }
 
@@ -174,6 +178,18 @@ func parseBottlesArgs(args []string) (bottlesOptions, bool, error) {
 	return opts, false, nil
 }
 
+func SetLaunch(game, bottle string) int {
+	return runBottlesAction(bottlesOptions{game: game, action: "add", bottle: bottle})
+}
+
+func Check(game, bottle string) int {
+	return runBottlesAction(bottlesOptions{game: game, action: "check", bottle: bottle})
+}
+
+func Restore(game, bottle string) int {
+	return runBottlesAction(bottlesOptions{game: game, action: "restore", bottle: bottle})
+}
+
 func runBottlesAction(opts bottlesOptions) int {
 	if opts.game == "" {
 		fmt.Fprintln(os.Stderr, "用法：unity-renderer-switcher <游戏目录或exe> [--direct3d11|--dxvk|--restore|--check] [--bottle 名称] [--program 程序名] [--data-dir 目录]")
@@ -187,7 +203,7 @@ func runBottlesAction(opts bottlesOptions) int {
 	}
 	var exe, root string
 	if info.IsDir() {
-		root = resolvePath(spec)
+		root = unity.ResolvePath(spec)
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "无法读取目录："+root)
@@ -202,7 +218,7 @@ func runBottlesAction(opts bottlesOptions) int {
 			if strings.Contains(strings.ToLower(entry.Name()), "unitycrashhandler") {
 				continue
 			}
-			if hasUnityLayout(root, base) {
+			if unity.HasUnityLayout(root, base) {
 				candidates = append(candidates, entry.Name())
 			}
 		}
@@ -217,11 +233,11 @@ func runBottlesAction(opts bottlesOptions) int {
 			fmt.Fprintln(os.Stderr, "请给 Windows Unity .exe 或目录。原生 Linux Unity 不用 D3D11。")
 			return 3
 		}
-		exe = resolvePath(spec)
+		exe = unity.ResolvePath(spec)
 		root = filepath.Dir(exe)
 	}
-	if err := checkWindowsPE(exe); err != nil {
-		if errors.Is(err, errNotX86) {
+	if err := unity.CheckWindowsPE(exe); err != nil {
+		if errors.Is(err, unity.ErrNotX86) {
 			fmt.Fprintln(os.Stderr, "不是 x86/x64 Windows PE，未修改。")
 		} else {
 			fmt.Fprintln(os.Stderr, "不是 Windows PE；原生 Linux 的 Unity 不存在该系统 D3D11 路径。")
@@ -382,7 +398,7 @@ func dataRoots() []string {
 		add(expandUser(v))
 	}
 	flatpak := filepath.Join(home, ".var", "app", "com.usebottles.bottles")
-	if os.Getenv("FLATPAK_ID") != "" || isDir(flatpak) {
+	if os.Getenv("FLATPAK_ID") != "" || unity.IsDir(flatpak) {
 		add(filepath.Join(flatpak, "data", "bottles"))
 	}
 	add(filepath.Join(home, ".local", "share", "bottles"))
@@ -398,7 +414,7 @@ func listBottles(dataDir string) []*bottle {
 	var result []*bottle
 	seen := map[string]bool{}
 	for _, d := range roots {
-		if !isDir(d) {
+		if !unity.IsDir(d) {
 			continue
 		}
 		var paths []string
@@ -457,13 +473,13 @@ func loadBottle(file, dataRoot string) (*bottle, error) {
 	if stored != "" && !windowsDrivePath.MatchString(stored) {
 		wp := expandUser(stored)
 		if filepath.IsAbs(wp) {
-			if isDir(filepath.Join(wp, "drive_c")) {
+			if unity.IsDir(filepath.Join(wp, "drive_c")) {
 				wd = wp
 			}
 		} else {
 			for _, base := range []string{filepath.Join(dataRoot, "bottles"), dataRoot} {
 				alt := filepath.Join(base, wp)
-				if isDir(filepath.Join(alt, "drive_c")) {
+				if unity.IsDir(filepath.Join(alt, "drive_c")) {
 					wd = alt
 					break
 				}
@@ -501,8 +517,8 @@ func sameWinFile(got, wanted, wine string) bool {
 	if g == w {
 		return true
 	}
-	wantedAbs := resolvePath(wanted)
-	driveC := resolvePath(filepath.Join(wine, "drive_c"))
+	wantedAbs := unity.ResolvePath(wanted)
+	driveC := unity.ResolvePath(filepath.Join(wine, "drive_c"))
 	rel, err := filepath.Rel(driveC, wantedAbs)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return false
@@ -629,7 +645,7 @@ func writeJournal(path string, saved map[string]map[string]any) error {
 		return err
 	}
 	data := bytes.TrimRight(buf.Bytes(), "\n")
-	return writeFileReplacing(path, data, 0o644)
+	return fsutil.WriteFileReplacing(path, data, 0o644)
 }
 
 func writeYAMLAtomic(file string, doc *yaml.Node) error {

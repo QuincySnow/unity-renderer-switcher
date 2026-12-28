@@ -1,4 +1,4 @@
-package main
+package dxvk
 
 import (
 	"archive/tar"
@@ -17,11 +17,25 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"unity-renderer-switcher/internal/fsutil"
+	"unity-renderer-switcher/internal/shortcut"
+	"unity-renderer-switcher/internal/unity"
 )
+
+type DLLHash struct {
+	Name string
+	Sum  string
+}
+
+var DefaultHashes = []DLLHash{
+	{Name: "d3d11.dll", Sum: "6ddc278ea2cab3bc86ccbc82d3d71f38a8c9acc5f5068e3cce8b5ec0f7db761a"},
+	{Name: "dxgi.dll", Sum: "eeada6e931a810333c8888dc7eea7195c7ed735ec8f7cebbbb9ff6eac26e401"},
+}
 
 const (
 	dxvkLatestReleaseURL = "https://api.github.com/repos/doitsujin/dxvk/releases/latest"
-	dxvkManifestFile     = ".unity-renderer-dxvk.json"
+	ManifestFile         = ".unity-renderer-dxvk.json"
 	maxDXVKDownload      = 256 << 20
 	maxDXVKUnpacked      = 512 << 20
 	maxDXVKFile          = 128 << 20
@@ -36,14 +50,14 @@ type dxvkRelease struct {
 	Digest      string
 }
 
-type dxvkManifest struct {
+type Manifest struct {
 	Version    string            `json:"version,omitempty"`
 	Files      map[string]string `json:"files"`
 	Shortcut   string            `json:"shortcut,omitempty"`
 	LaunchArgs []string          `json:"launch_args,omitempty"`
 }
 
-func installLatestDXVK(gameDir, exePath string) error {
+func InstallLatest(gameDir, exePath string) error {
 	return installDXVK(context.Background(), dxvkHTTPClient, dxvkLatestReleaseURL, gameDir, exePath)
 }
 
@@ -166,7 +180,7 @@ func verifyDXVKDigest(digest, got string) error {
 }
 
 func dxvkArchForExe(exePath string) string {
-	if machine, err := peMachine(exePath); err == nil && machine == 0x014c {
+	if machine, err := unity.PEMachine(exePath); err == nil && machine == 0x014c {
 		return "x32"
 	}
 	return "x64"
@@ -231,7 +245,7 @@ func extractDXVK(archivePath, arch, outDir string) error {
 		if arch == "x32" {
 			wantMachine = 0x014c
 		}
-		machine, err := peMachine(outPath)
+		machine, err := unity.PEMachine(outPath)
 		if err != nil || machine != wantMachine {
 			return fmt.Errorf("DXVK %s 不是有效的 %s PE 文件", name, arch)
 		}
@@ -243,23 +257,23 @@ func extractDXVK(archivePath, arch, outDir string) error {
 	return nil
 }
 
-func writeDXVKManifest(dir string, manifest dxvkManifest) error {
+func WriteManifest(dir string, manifest Manifest) error {
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	return writeFileReplacing(filepath.Join(dir, dxvkManifestFile), data, 0o644)
+	return fsutil.WriteFileReplacing(filepath.Join(dir, ManifestFile), data, 0o644)
 }
 
-func readDXVKManifest(dir string) (dxvkManifest, error) {
-	data, err := os.ReadFile(filepath.Join(dir, dxvkManifestFile))
+func ReadManifest(dir string) (Manifest, error) {
+	data, err := os.ReadFile(filepath.Join(dir, ManifestFile))
 	if err != nil {
-		return dxvkManifest{}, err
+		return Manifest{}, err
 	}
-	var manifest dxvkManifest
+	var manifest Manifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		return dxvkManifest{}, err
+		return Manifest{}, err
 	}
 	if manifest.Files == nil {
 		manifest.Files = map[string]string{}
@@ -267,18 +281,50 @@ func readDXVKManifest(dir string) (dxvkManifest, error) {
 	return manifest, nil
 }
 
-func writeFileReplacing(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".unity-renderer.tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+func RemoveManifestShortcut(dir string, manifest Manifest) error {
+	if !shortcut.SafeShortcutName(manifest.Shortcut) {
+		return nil
+	}
+	err := os.Remove(filepath.Join(dir, manifest.Shortcut))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		os.Remove(tmp)
-		return err
+	return nil
+}
+
+func Cleanup(dir string, targets []DLLHash) error {
+	sumsByName := map[string][]string{}
+	var names []string
+	for _, target := range targets {
+		if _, ok := sumsByName[target.Name]; !ok {
+			names = append(names, target.Name)
+		}
+		sumsByName[target.Name] = append(sumsByName[target.Name], target.Sum)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		got, err := fsutil.FileSHA256(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		matched := false
+		for _, sum := range sumsByName[name] {
+			if strings.EqualFold(got, sum) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			fmt.Printf("未移除已有 %s（SHA256 不匹配：%s）\n", name, got)
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		fmt.Printf("已移除 %s (DXVK)\n", name)
 	}
 	return nil
 }
@@ -287,16 +333,16 @@ func safeDXVKDLLName(name string) bool {
 	return name == "d3d11.dll" || name == "dxgi.dll"
 }
 
-func isInstalledDXVK(path, name string, manifest dxvkManifest) bool {
-	got, err := fileSHA256(path)
+func isInstalledDXVK(path, name string, manifest Manifest) bool {
+	got, err := fsutil.FileSHA256(path)
 	if err != nil {
 		return false
 	}
 	if want := manifest.Files[name]; want != "" && strings.EqualFold(got, want) {
 		return true
 	}
-	for _, target := range defaultDXVKHashes {
-		if target.name == name && strings.EqualFold(got, target.sum) {
+	for _, target := range DefaultHashes {
+		if target.Name == name && strings.EqualFold(got, target.Sum) {
 			return true
 		}
 	}
@@ -312,8 +358,8 @@ func installDXVKFiles(gameDir, payloadDir, version, arch string) error {
 		}
 		payloads[name] = data
 	}
-	existing, _ := readDXVKManifest(gameDir)
-	manifest := dxvkManifest{
+	existing, _ := ReadManifest(gameDir)
+	manifest := Manifest{
 		Version:    version,
 		Files:      map[string]string{},
 		Shortcut:   existing.Shortcut,
@@ -333,14 +379,14 @@ func installDXVKFiles(gameDir, payloadDir, version, arch string) error {
 			return err
 		}
 		data := payloads[name]
-		if err := writeFileReplacing(cur, data, 0o644); err != nil {
+		if err := fsutil.WriteFileReplacing(cur, data, 0o644); err != nil {
 			return fmt.Errorf("写入 %s 失败：%w", name, err)
 		}
 		sum := sha256.Sum256(data)
 		manifest.Files[name] = hex.EncodeToString(sum[:])
 		fmt.Printf("已安装 %s (%s)\n", name, arch)
 	}
-	return writeDXVKManifest(gameDir, manifest)
+	return WriteManifest(gameDir, manifest)
 }
 
 func installDXVK(ctx context.Context, client *http.Client, apiURL, gameDir, exePath string) error {
@@ -384,21 +430,8 @@ func installDXVK(ctx context.Context, client *http.Client, apiURL, gameDir, exeP
 	return nil
 }
 
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func restoreDXVKBackups(dir string) error {
-	manifest, err := readDXVKManifest(dir)
+func RestoreBackups(dir string) error {
+	manifest, err := ReadManifest(dir)
 	if err == nil {
 		names := make([]string, 0, len(manifest.Files))
 		for name := range manifest.Files {
@@ -409,26 +442,26 @@ func restoreDXVKBackups(dir string) error {
 		sort.Strings(names)
 		for _, name := range names {
 			cur := filepath.Join(dir, name)
-			got, err := fileSHA256(cur)
+			got, err := fsutil.FileSHA256(cur)
 			if err == nil && strings.EqualFold(got, manifest.Files[name]) {
 				if err := os.Remove(cur); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
 			}
 		}
-		if err := removeManifestShortcut(dir, manifest); err != nil {
+		if err := RemoveManifestShortcut(dir, manifest); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Remove(filepath.Join(dir, dxvkManifestFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(filepath.Join(dir, ManifestFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	for _, name := range []string{"d3d11.dll", "dxgi.dll"} {
 		bak := filepath.Join(dir, name+".unity-renderer.bak")
 		cur := filepath.Join(dir, name)
-		if isFile(bak) {
+		if unity.IsFile(bak) {
 			if err := os.Remove(cur); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -441,9 +474,9 @@ func restoreDXVKBackups(dir string) error {
 	return nil
 }
 
-func dxvkCleanupTargets(dir string, base []dllHash) []dllHash {
-	targets := append([]dllHash{}, base...)
-	manifest, err := readDXVKManifest(dir)
+func CleanupTargets(dir string, base []DLLHash) []DLLHash {
+	targets := append([]DLLHash{}, base...)
+	manifest, err := ReadManifest(dir)
 	if err != nil {
 		return targets
 	}
@@ -461,13 +494,13 @@ func dxvkCleanupTargets(dir string, base []dllHash) []dllHash {
 		}
 		exists := false
 		for _, target := range targets {
-			if target.name == name && strings.EqualFold(target.sum, sum) {
+			if target.Name == name && strings.EqualFold(target.Sum, sum) {
 				exists = true
 				break
 			}
 		}
 		if !exists {
-			targets = append(targets, dllHash{name: name, sum: sum})
+			targets = append(targets, DLLHash{Name: name, Sum: sum})
 		}
 	}
 	return targets

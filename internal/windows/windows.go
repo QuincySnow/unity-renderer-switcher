@@ -1,4 +1,4 @@
-package main
+package windows
 
 import (
 	"bufio"
@@ -7,25 +7,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
+
+	"unity-renderer-switcher/internal/cli"
+	"unity-renderer-switcher/internal/dxvk"
+	"unity-renderer-switcher/internal/fsutil"
+	"unity-renderer-switcher/internal/shortcut"
+	"unity-renderer-switcher/internal/unity"
 )
 
-type dllHash struct {
-	name string
-	sum  string
-}
+const flagD3D11 = "-force-d3d11"
 
-var defaultDXVKHashes = []dllHash{
-	{name: "d3d11.dll", sum: "6ddc278ea2cab3bc86ccbc82d3d71f38a8c9acc5f5068e3cce8b5ec0f7db761a"},
-	{name: "dxgi.dll", sum: "eeada6e931a810333c8888dc7eea7195c7ed735ec8f7cebbbb9ff6eac26e401"},
-}
-
-func runWindows(args []string) int {
+func Run(args []string) int {
 	reader := bufio.NewReader(os.Stdin)
 	if len(args) == 0 {
-		return runMainMenu()
+		fmt.Fprintln(os.Stderr, "用法错误：windows 需要 1|2|3|4 或 --game/--action 参数。")
+		return 2
 	}
 	if args[0] == "1" || args[0] == "2" || args[0] == "3" || args[0] == "4" {
 		action := args[0]
@@ -38,13 +36,13 @@ func runWindows(args []string) int {
 		}
 		switch action {
 		case "1":
-			return processWindowsInstall(game)
+			return ProcessInstall(game)
 		case "2":
-			return processWindowsLaunchOnly(game)
+			return ProcessLaunchOnly(game)
 		case "3":
-			return checkWindowsStatus(game)
+			return CheckStatus(game)
 		default:
-			return restoreWindowsGame(game)
+			return RestoreGame(game)
 		}
 	}
 	if strings.HasPrefix(args[0], "-") {
@@ -76,7 +74,7 @@ func runWindowsFlags(args []string) int {
 		}
 		switch key {
 		case "h", "help":
-			fmt.Print(combinedUsage)
+			fmt.Print(cli.CombinedUsage)
 			return 0
 		case "game":
 			v, err := takeValue()
@@ -123,15 +121,6 @@ func runWindowsFlags(args []string) int {
 	return runWindowsAction(game, action, logPath, seconds)
 }
 
-func prompt(reader *bufio.Reader, text string) string {
-	fmt.Print(text)
-	line, err := reader.ReadString('\n')
-	if err != nil && line == "" {
-		return ""
-	}
-	return strings.TrimRight(line, "\r\n")
-}
-
 func executableDir() string {
 	exe, err := os.Executable()
 	if err == nil {
@@ -147,14 +136,14 @@ func executableDir() string {
 func askGamePath(reader *bufio.Reader) string {
 	root := executableDir()
 	first := filepath.Join(root, "GCP_dlsite_trial_v011025")
-	if isFile(filepath.Join(first, "GoldenCatPrincess.exe")) {
+	if unity.IsFile(filepath.Join(first, "GoldenCatPrincess.exe")) {
 		return first
 	}
 	parent := filepath.Dir(root)
-	if isDir(filepath.Join(parent, "GoldenCatPrincess_Data")) {
+	if unity.IsDir(filepath.Join(parent, "GoldenCatPrincess_Data")) {
 		return parent
 	}
-	return strings.TrimSpace(prompt(reader, "输入游戏目录或 exe 路径: "))
+	return strings.TrimSpace(cli.Prompt(reader, "输入游戏目录或 exe 路径: "))
 }
 
 func resolveWindowsGame(game string) (exe, dir string, code int, ok bool) {
@@ -167,15 +156,15 @@ func resolveWindowsGame(game string) (exe, dir string, code int, ok bool) {
 		fmt.Println("路径不存在：" + game)
 		return "", "", 0, false
 	}
-	cands := findNativeExes(game)
+	cands := unity.FindNativeExes(game)
 	if len(cands) != 1 {
 		fmt.Printf("Found %d recognizable standard Unity entry exe(s). Give a directory with one game or specify its exe.\n", len(cands))
 		return "", "", 3, false
 	}
 	exe = cands[0]
 	dir = filepath.Dir(exe)
-	if err := checkWindowsPE(exe); err != nil {
-		if errors.Is(err, errNotX86) {
+	if err := unity.CheckWindowsPE(exe); err != nil {
+		if errors.Is(err, unity.ErrNotX86) {
 			fmt.Fprintln(os.Stderr, "不是 x86/x64 Windows PE，未修改。")
 		} else {
 			fmt.Fprintln(os.Stderr, "不是 Windows PE，未修改。")
@@ -186,7 +175,7 @@ func resolveWindowsGame(game string) (exe, dir string, code int, ok bool) {
 	return exe, dir, 0, true
 }
 
-func processWindowsInstall(game string) int {
+func ProcessInstall(game string) int {
 	exe, dir, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
@@ -199,7 +188,7 @@ func processWindowsInstall(game string) int {
 }
 
 func setupDefaultWindowsChain(gameDir, exe string) error {
-	if err := installLatestDXVK(gameDir, exe); err != nil {
+	if err := dxvk.InstallLatest(gameDir, exe); err != nil {
 		return err
 	}
 	if err := setDefaultWindowsLaunch(gameDir, exe); err != nil {
@@ -208,7 +197,7 @@ func setupDefaultWindowsChain(gameDir, exe string) error {
 	return nil
 }
 
-func processWindowsLaunchOnly(game string) int {
+func ProcessLaunchOnly(game string) int {
 	exe, dir, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
@@ -226,23 +215,23 @@ func setDefaultWindowsLaunch(gameDir, exe string) error {
 	shortcutName := base + "_D3D11.lnk"
 	shortcutPath := filepath.Join(gameDir, shortcutName)
 	args := []string{flagD3D11}
-	manifest, err := readDXVKManifest(gameDir)
+	manifest, err := dxvk.ReadManifest(gameDir)
 	if errors.Is(err, os.ErrNotExist) {
-		manifest = dxvkManifest{Files: map[string]string{}}
+		manifest = dxvk.Manifest{Files: map[string]string{}}
 	} else if err != nil {
 		return err
 	}
 	if manifest.Shortcut != "" && manifest.Shortcut != shortcutName {
-		if err := removeManifestShortcut(gameDir, manifest); err != nil {
+		if err := dxvk.RemoveManifestShortcut(gameDir, manifest); err != nil {
 			return err
 		}
 	}
-	if err := writeWindowsShortcut(shortcutPath, exe, gameDir, args); err != nil {
+	if err := shortcut.WriteWindowsShortcut(shortcutPath, exe, gameDir, args); err != nil {
 		return err
 	}
 	manifest.Shortcut = shortcutName
 	manifest.LaunchArgs = args
-	if err := writeDXVKManifest(gameDir, manifest); err != nil {
+	if err := dxvk.WriteManifest(gameDir, manifest); err != nil {
 		return err
 	}
 	fmt.Printf("已设置默认 D3D11 启动参数：%s\n", strings.Join(args, " "))
@@ -255,12 +244,12 @@ func setDefaultWindowsLaunch(gameDir, exe string) error {
 	return nil
 }
 
-func checkWindowsStatus(game string) int {
+func CheckStatus(game string) int {
 	_, dir, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
 	}
-	manifest, merr := readDXVKManifest(dir)
+	manifest, merr := dxvk.ReadManifest(dir)
 	if merr == nil {
 		if manifest.Version != "" {
 			fmt.Printf("DXVK 记录：%s\n", manifest.Version)
@@ -269,7 +258,7 @@ func checkWindowsStatus(game string) int {
 		}
 		for _, name := range []string{"d3d11.dll", "dxgi.dll"} {
 			path := filepath.Join(dir, name)
-			got, err := fileSHA256(path)
+			got, err := fsutil.FileSHA256(path)
 			if err != nil {
 				fmt.Printf("  %s: 未安装\n", name)
 				continue
@@ -284,9 +273,9 @@ func checkWindowsStatus(game string) int {
 				fmt.Printf("  %s: 未由本工具安装（SHA256：%s）\n", name, got)
 			}
 		}
-		if manifest.Shortcut != "" && safeShortcutName(manifest.Shortcut) {
+		if manifest.Shortcut != "" && shortcut.SafeShortcutName(manifest.Shortcut) {
 			sp := filepath.Join(dir, manifest.Shortcut)
-			if isFile(sp) {
+			if unity.IsFile(sp) {
 				fmt.Printf("默认启动参数：%s（快捷方式：%s）\n", strings.Join(manifest.LaunchArgs, " "), sp)
 			} else {
 				fmt.Printf("默认启动快捷方式缺失：%s\n", sp)
@@ -296,15 +285,15 @@ func checkWindowsStatus(game string) int {
 		}
 	} else if errors.Is(merr, os.ErrNotExist) {
 		fmt.Println("DXVK 记录：未安装")
-		for _, target := range defaultDXVKHashes {
-			path := filepath.Join(dir, target.name)
-			got, err := fileSHA256(path)
+		for _, target := range dxvk.DefaultHashes {
+			path := filepath.Join(dir, target.Name)
+			got, err := fsutil.FileSHA256(path)
 			if err != nil {
-				fmt.Printf("  %s: 未安装\n", target.name)
-			} else if strings.EqualFold(got, target.sum) {
-				fmt.Printf("  %s: 已安装（DXVK 哈希匹配）\n", target.name)
+				fmt.Printf("  %s: 未安装\n", target.Name)
+			} else if strings.EqualFold(got, target.Sum) {
+				fmt.Printf("  %s: 已安装（DXVK 哈希匹配）\n", target.Name)
 			} else {
-				fmt.Printf("  %s: 已存在（SHA256：%s）\n", target.name, got)
+				fmt.Printf("  %s: 已存在（SHA256：%s）\n", target.Name, got)
 			}
 		}
 		fmt.Println("默认启动参数：未设置")
@@ -312,14 +301,14 @@ func checkWindowsStatus(game string) int {
 		fmt.Println("读取 DXVK 记录失败：" + merr.Error())
 	}
 	for _, name := range []string{"d3d11.dll", "dxgi.dll"} {
-		if isFile(filepath.Join(dir, name+".unity-renderer.bak")) {
+		if unity.IsFile(filepath.Join(dir, name+".unity-renderer.bak")) {
 			fmt.Printf("备份：%s.unity-renderer.bak 存在\n", name)
 		}
 	}
 	return 0
 }
 
-func restoreWindowsGame(game string) int {
+func RestoreGame(game string) int {
 	_, dir, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
@@ -328,13 +317,13 @@ func restoreWindowsGame(game string) int {
 }
 
 func restoreWindowsAt(dir string) int {
-	if _, err := os.Stat(filepath.Join(dir, dxvkManifestFile)); errors.Is(err, os.ErrNotExist) {
-		if err := cleanupDXVK(dir, defaultDXVKHashes); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, dxvk.ManifestFile)); errors.Is(err, os.ErrNotExist) {
+		if err := dxvk.Cleanup(dir, dxvk.DefaultHashes); err != nil {
 			fmt.Fprintln(os.Stderr, "恢复失败："+err.Error())
 			return 1
 		}
 	}
-	if err := restoreDXVKBackups(dir); err != nil {
+	if err := dxvk.RestoreBackups(dir); err != nil {
 		fmt.Fprintln(os.Stderr, "恢复失败："+err.Error())
 		return 1
 	}
@@ -346,87 +335,6 @@ func windowsDXVKInfo() int {
 	fmt.Println("DXVK→Vulkan 模式需要实际加载的 DXVK 日志证据（不是只看工具返回）。")
 	fmt.Println("本工具不内嵌 DXVK；可选择主菜单 1 或 --action InstallDxvk 从 GitHub 下载并安装最新 DXVK。")
 	return 0
-}
-
-func cleanupDXVK(dir string, targets []dllHash) error {
-	sumsByName := map[string][]string{}
-	var names []string
-	for _, target := range targets {
-		if _, ok := sumsByName[target.name]; !ok {
-			names = append(names, target.name)
-		}
-		sumsByName[target.name] = append(sumsByName[target.name], target.sum)
-	}
-	for _, name := range names {
-		path := filepath.Join(dir, name)
-		got, err := fileSHA256(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		matched := false
-		for _, sum := range sumsByName[name] {
-			if strings.EqualFold(got, sum) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			fmt.Printf("未移除已有 %s（SHA256 不匹配：%s）\n", name, got)
-			continue
-		}
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-		fmt.Printf("已移除 %s (DXVK)\n", name)
-	}
-	return nil
-}
-
-func findNativeExes(path string) []string {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	if info.IsDir() {
-		entries, err := os.ReadDir(path)
-		if err != nil {
-			return nil
-		}
-		var result []string
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".exe") {
-				continue
-			}
-			lower := strings.ToLower(entry.Name())
-			if strings.HasPrefix(lower, "unitycrashhandler") ||
-				strings.HasPrefix(lower, "unityinstaller") ||
-				strings.HasPrefix(lower, "uninstall") ||
-				strings.HasPrefix(lower, "unityvulcan") {
-				continue
-			}
-			base := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-			if hasUnityLayout(path, base) {
-				result = append(result, filepath.Join(path, entry.Name()))
-			}
-		}
-		sort.Strings(result)
-		return result
-	}
-	if !strings.EqualFold(filepath.Ext(path), ".exe") {
-		return nil
-	}
-	dir := filepath.Dir(path)
-	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	if hasUnityLayout(dir, base) {
-		return []string{path}
-	}
-	return nil
 }
 
 func runWindowsAction(game, action, logPath string, seconds int) int {
@@ -451,7 +359,7 @@ func runWindowsAction(game, action, logPath string, seconds int) int {
 		fmt.Fprintf(os.Stderr, "未知 Action：%s（可用 Check,Dx11,Dxvk,DxvkLog,Restore,Launch,InstallDxvk,SetLaunch）\n", action)
 		return 2
 	}
-	cands := findNativeExes(game)
+	cands := unity.FindNativeExes(game)
 	if len(cands) != 1 {
 		fmt.Printf("Found %d recognizable standard Unity entry exe(s). Give a directory with one game or specify its exe.\n", len(cands))
 		return 3

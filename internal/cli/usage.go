@@ -1,12 +1,6 @@
-package main
+package cli
 
-import (
-	"fmt"
-	"os"
-	"runtime"
-)
-
-const combinedUsage = `Unity Renderer Switcher（单一 Go 入口）
+const CombinedUsage = `Unity Renderer Switcher（单一 Go 入口）
 
 无参数运行进入交互菜单：
   1. 为游戏安装 DXVK 并设置为 D3D11（默认链路，创建带 -force-d3d11 的启动快捷方式）
@@ -25,26 +19,3 @@ Windows:
 
 也可显式指定子命令：bottles ... 或 windows ...
 `
-
-func main() {
-	os.Exit(run(os.Args[1:]))
-}
-
-func run(args []string) int {
-	if len(args) == 0 {
-		return runMainMenu()
-	}
-	switch args[0] {
-	case "bottles":
-		return runBottles(args[1:])
-	case "windows":
-		return runWindows(args[1:])
-	case "help", "-h", "--help":
-		fmt.Print(combinedUsage)
-		return 0
-	}
-	if runtime.GOOS == "windows" {
-		return runWindows(args)
-	}
-	return runBottles(args)
-}

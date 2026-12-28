@@ -1,4 +1,4 @@
-package main
+package bottles
 
 import (
 	"errors"
@@ -8,36 +8,9 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
-)
 
-func makeUnityGame(t *testing.T, dir, base string) string {
-	t.Helper()
-	data := filepath.Join(dir, base+"_Data")
-	if err := os.MkdirAll(filepath.Join(data, "Managed"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"globalgamemanagers", "ScriptingAssemblies.json", "boot.config"} {
-		if err := os.WriteFile(filepath.Join(data, name), []byte("{}"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(data, "Managed", "UnityEngine.dll"), []byte("Unity"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "UnityPlayer.dll"), []byte("test"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	stub := make([]byte, 128)
-	copy(stub[0:2], "MZ")
-	stub[60] = 64
-	stub[68] = 0x64
-	stub[69] = 0x86
-	exe := filepath.Join(dir, base+".exe")
-	if err := os.WriteFile(exe, stub, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return exe
-}
+	"unity-renderer-switcher/internal/testutil"
+)
 
 func loadYAMLMap(t *testing.T, path string) map[string]any {
 	t.Helper()
@@ -59,7 +32,7 @@ func TestBottlesSmoke(t *testing.T) {
 	if err := os.MkdirAll(game, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	makeUnityGame(t, game, "Demo")
+	testutil.MakeUnityGame(t, game, "Demo")
 	before := map[string]any{
 		"Name":       "Demo",
 		"Path":       bottleDir,
@@ -83,7 +56,7 @@ func TestBottlesSmoke(t *testing.T) {
 	t.Setenv("BOTTLES_DATA_DIR", data)
 
 	call := func(args ...string) int {
-		return runBottles(append([]string{game, "--bottle", "Demo"}, args...))
+		return Run(append([]string{game, "--bottle", "Demo"}, args...))
 	}
 	if code := call("--dxvk"); code != 0 {
 		t.Fatalf("--dxvk exit code %d", code)
@@ -139,7 +112,7 @@ func TestBottlesInteractive(t *testing.T) {
 	if err := os.MkdirAll(game, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	makeUnityGame(t, game, "Demo")
+	testutil.MakeUnityGame(t, game, "Demo")
 	before := map[string]any{
 		"Name": "Demo",
 		"Path": bottleDir,
@@ -174,7 +147,7 @@ func TestBottlesInteractive(t *testing.T) {
 		os.Stdin = oldStdin
 		r.Close()
 	}()
-	if code := runBottles(nil); code != 0 {
+	if code := Run(nil); code != 0 {
 		t.Fatalf("interactive exit code %d", code)
 	}
 	after := loadYAMLMap(t, config)
@@ -191,7 +164,7 @@ func TestBottlesJournalFailureKeepsConfig(t *testing.T) {
 	if err := os.MkdirAll(game, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	makeUnityGame(t, game, "Demo")
+	testutil.MakeUnityGame(t, game, "Demo")
 	before := map[string]any{
 		"Name": "Demo",
 		"Path": bottleDir,
@@ -218,7 +191,7 @@ func TestBottlesJournalFailureKeepsConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(journal, "keep"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code := runBottles([]string{game, "--bottle", "Demo", "--dxvk"}); code != 5 {
+	if code := Run([]string{game, "--bottle", "Demo", "--dxvk"}); code != 5 {
 		t.Fatalf("exit code = %d, want 5", code)
 	}
 	afterBytes, err := os.ReadFile(config)
