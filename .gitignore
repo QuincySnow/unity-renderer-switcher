@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.tmp
+*.bak
+dxvk.7z
+dxvk-3.2.1/
+legacy/
+work/
+win/
