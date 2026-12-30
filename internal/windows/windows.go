@@ -16,6 +16,7 @@ import (
 	"unity-renderer-switcher/internal/fsutil"
 	"unity-renderer-switcher/internal/shortcut"
 	"unity-renderer-switcher/internal/unity"
+	"unity-renderer-switcher/internal/unreal"
 )
 
 const flagD3D11 = "-force-d3d11"
@@ -147,63 +148,96 @@ func askGamePath(reader *bufio.Reader) string {
 	return strings.TrimSpace(cli.Prompt(reader, "输入游戏目录或 exe 路径: "))
 }
 
-func resolveWindowsGame(game string) (exe, dir string, code int, ok bool) {
-	game = strings.ReplaceAll(game, "\"", "")
-	if game == "" {
-		fmt.Println("未找到提供的路径或标准 Unity 项目入口，未改动。")
-		return "", "", 3, false
-	}
-	if _, err := os.Stat(game); err != nil {
-		fmt.Println("路径不存在：" + game)
-		return "", "", 0, false
-	}
-	cands := unity.FindNativeExes(game)
-	if len(cands) != 1 {
-		fmt.Printf("Found %d recognizable standard Unity entry exe(s). Give a directory with one game or specify its exe.\n", len(cands))
-		return "", "", 3, false
-	}
-	exe = cands[0]
-	dir = filepath.Dir(exe)
+// resolvedGame is an entry exe plus the directories the tool works in.
+// InstallDir holds the game exe and DXVK DLLs; RootDir is where the launch
+// shortcut is placed (the same folder for Unity, the package root for Unreal).
+type resolvedGame struct {
+	Engine     string
+	Exe        string
+	InstallDir string
+	RootDir    string
+	Args       []string
+}
+
+func checkWindowsExe(exe string) (int, bool) {
 	if err := unity.CheckWindowsPE(exe); err != nil {
 		if errors.Is(err, unity.ErrNotX86) {
 			fmt.Fprintln(os.Stderr, "不是 x86/x64 Windows PE，未修改。")
 		} else {
 			fmt.Fprintln(os.Stderr, "不是 Windows PE，未修改。")
 		}
-		return "", "", 3, false
+		return 3, false
 	}
-	fmt.Println("Unity:", exe)
-	return exe, dir, 0, true
+	return 0, true
+}
+
+func resolveWindowsGame(game string) (resolvedGame, int, bool) {
+	game = strings.ReplaceAll(game, "\"", "")
+	if game == "" {
+		fmt.Println("未找到提供的路径或标准 Unity/Unreal 项目入口，未改动。")
+		return resolvedGame{}, 3, false
+	}
+	if _, err := os.Stat(game); err != nil {
+		fmt.Println("路径不存在：" + game)
+		return resolvedGame{}, 0, false
+	}
+	cands := unity.FindNativeExes(game)
+	if len(cands) == 1 {
+		exe := cands[0]
+		if code, ok := checkWindowsExe(exe); !ok {
+			return resolvedGame{}, code, false
+		}
+		dir := filepath.Dir(exe)
+		fmt.Println("Unity:", exe)
+		return resolvedGame{Engine: "Unity", Exe: exe, InstallDir: dir, RootDir: dir, Args: []string{flagD3D11}}, 0, true
+	}
+	if len(cands) == 0 {
+		if info, ok := unreal.Detect(game); ok {
+			if !info.SupportsD3D11 {
+				fmt.Println("Unreal:", info.Exe)
+				fmt.Println("未检测到 DirectX 11 (PCD3D_SM5) 着色器数据，判定不支持 D3D11，跳过（未修改任何文件）。")
+				return resolvedGame{}, 0, false
+			}
+			if code, ok := checkWindowsExe(info.Exe); !ok {
+				return resolvedGame{}, code, false
+			}
+			fmt.Println("Unreal:", info.Exe)
+			fmt.Println("已检测到 DirectX 11 (PCD3D_SM5) 着色器数据：", info.SM5Evidence)
+			return resolvedGame{Engine: "Unreal", Exe: info.Exe, InstallDir: info.InstallDir, RootDir: info.RootDir, Args: info.Args}, 0, true
+		}
+	}
+	fmt.Printf("Found %d recognizable Unity/Unreal entry exe(s). Give a directory with one game or specify its exe.\n", len(cands))
+	return resolvedGame{}, 3, false
 }
 
 func ProcessInstall(game string) int {
-	exe, dir, code, ok := resolveWindowsGame(game)
+	g, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
 	}
-	if err := setupDefaultWindowsChain(dir, exe); err != nil {
+	if err := setupDefaultWindowsChain(g); err != nil {
 		fmt.Fprintln(os.Stderr, "设置失败："+err.Error())
 		return 1
 	}
 	return 0
 }
 
-func setupDefaultWindowsChain(gameDir, exe string) error {
-	if err := dxvk.InstallLatest(gameDir, exe); err != nil {
+func setupDefaultWindowsChain(g resolvedGame) error {
+	if err := dxvk.InstallLatest(g.InstallDir, g.Exe); err != nil {
 		return err
 	}
-	if err := setDefaultWindowsLaunch(gameDir, exe); err != nil {
+	if err := setDefaultWindowsLaunch(g); err != nil {
 		return fmt.Errorf("DXVK 已安装，但设置默认启动参数失败：%w", err)
 	}
 	return nil
 }
 
 func ProcessLaunchOnly(game string) int {
-	exe, dir, code, ok := resolveWindowsGame(game)
+	g, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
 	}
-	if err := setDefaultWindowsLaunch(dir, exe); err != nil {
+	if err := setDefaultWindowsLaunch(g); err != nil {
 		fmt.Fprintln(os.Stderr, "设置启动参数失败："+err.Error())
 		return 1
 	}
@@ -211,42 +245,45 @@ func ProcessLaunchOnly(game string) int {
 	return 0
 }
 
-func setDefaultWindowsLaunch(gameDir, exe string) error {
-	base := strings.TrimSuffix(filepath.Base(exe), filepath.Ext(exe))
+func setDefaultWindowsLaunch(g resolvedGame) error {
+	base := strings.TrimSuffix(filepath.Base(g.Exe), filepath.Ext(g.Exe))
 	shortcutName := base + "_D3D11.lnk"
-	shortcutPath := filepath.Join(gameDir, shortcutName)
-	args := []string{flagD3D11}
-	manifest, err := dxvk.ReadManifest(gameDir)
+	shortcutPath := filepath.Join(g.RootDir, shortcutName)
+	manifest, err := dxvk.ReadManifest(g.InstallDir)
 	if errors.Is(err, os.ErrNotExist) {
 		manifest = dxvk.Manifest{Files: map[string]string{}}
 	} else if err != nil {
 		return err
 	}
-	if manifest.Shortcut != "" && manifest.Shortcut != shortcutName {
-		if err := dxvk.RemoveManifestShortcut(gameDir, manifest); err != nil {
+	if manifest.Shortcut != "" && (manifest.Shortcut != shortcutName || manifest.ShortcutDirectory(g.InstallDir) != g.RootDir) {
+		if err := dxvk.RemoveManifestShortcut(g.InstallDir, manifest); err != nil {
 			return err
 		}
 	}
-	if err := shortcut.WriteWindowsShortcut(shortcutPath, exe, gameDir, args); err != nil {
+	if err := shortcut.WriteWindowsShortcut(shortcutPath, g.Exe, g.InstallDir, g.Args); err != nil {
 		return err
 	}
-	addedFullscreen, err := compat.DisableFullscreenOptimizations(exe)
+	addedFullscreen, err := compat.DisableFullscreenOptimizations(g.Exe)
 	if err != nil {
 		return fmt.Errorf("禁用全屏优化失败：%w", err)
 	}
 	if addedFullscreen {
 		manifest.DisableFullscreenOptimizations = true
 	}
-	hasFullscreen, err := compat.HasDisableFullscreenOptimizations(exe)
+	hasFullscreen, err := compat.HasDisableFullscreenOptimizations(g.Exe)
 	if err != nil {
 		return fmt.Errorf("检查禁用全屏优化状态失败：%w", err)
 	}
 	manifest.Shortcut = shortcutName
-	manifest.LaunchArgs = args
-	if err := dxvk.WriteManifest(gameDir, manifest); err != nil {
+	manifest.ShortcutDir = ""
+	if g.RootDir != g.InstallDir {
+		manifest.ShortcutDir = g.RootDir
+	}
+	manifest.LaunchArgs = g.Args
+	if err := dxvk.WriteManifest(g.InstallDir, manifest); err != nil {
 		return err
 	}
-	fmt.Printf("已设置默认 D3D11 启动参数：%s\n", strings.Join(args, " "))
+	fmt.Printf("已设置默认 D3D11 启动参数：%s\n", strings.Join(g.Args, " "))
 	fmt.Printf("已创建启动快捷方式：%s\n", shortcutPath)
 	if hasFullscreen {
 		fmt.Println("已启用禁用全屏优化（DISABLEDXMAXIMIZEDWINDOWEDMODE）。")
@@ -262,10 +299,11 @@ func setDefaultWindowsLaunch(gameDir, exe string) error {
 }
 
 func CheckStatus(game string) int {
-	exe, dir, code, ok := resolveWindowsGame(game)
+	g, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
 	}
+	dir, exe := g.InstallDir, g.Exe
 	manifest, merr := dxvk.ReadManifest(dir)
 	if merr == nil {
 		if manifest.Version != "" {
@@ -291,7 +329,7 @@ func CheckStatus(game string) int {
 			}
 		}
 		if manifest.Shortcut != "" && shortcut.SafeShortcutName(manifest.Shortcut) {
-			sp := filepath.Join(dir, manifest.Shortcut)
+			sp := filepath.Join(manifest.ShortcutDirectory(dir), manifest.Shortcut)
 			if unity.IsFile(sp) {
 				fmt.Printf("默认启动参数：%s（快捷方式：%s）\n", strings.Join(manifest.LaunchArgs, " "), sp)
 			} else {
@@ -334,14 +372,15 @@ func CheckStatus(game string) int {
 }
 
 func RestoreGame(game string) int {
-	exe, dir, code, ok := resolveWindowsGame(game)
+	g, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
 	}
-	return restoreWindowsAt(dir, exe)
+	return restoreWindowsAt(g)
 }
 
-func restoreWindowsAt(dir, exe string) int {
+func restoreWindowsAt(g resolvedGame) int {
+	dir, exe := g.InstallDir, g.Exe
 	manifest, manifestErr := dxvk.ReadManifest(dir)
 	if _, err := os.Stat(filepath.Join(dir, dxvk.ManifestFile)); errors.Is(err, os.ErrNotExist) {
 		if err := dxvk.Cleanup(dir, dxvk.DefaultHashes); err != nil {
@@ -395,34 +434,31 @@ func runWindowsAction(game, action, logPath string, seconds int) int {
 		fmt.Fprintf(os.Stderr, "未知 Action：%s（可用 Check,Dx11,Dxvk,DxvkLog,Restore,Launch,InstallDxvk,SetLaunch）\n", action)
 		return 2
 	}
-	cands := unity.FindNativeExes(game)
-	if len(cands) != 1 {
-		fmt.Printf("Found %d recognizable standard Unity entry exe(s). Give a directory with one game or specify its exe.\n", len(cands))
-		return 3
+	g, code, ok := resolveWindowsGame(game)
+	if !ok {
+		return code
 	}
-	exe := cands[0]
-	dir := filepath.Dir(exe)
 	switch action {
 	case "Restore":
-		return restoreWindowsAt(dir, exe)
+		return restoreWindowsAt(g)
 	case "InstallDxvk":
-		if err := setupDefaultWindowsChain(dir, exe); err != nil {
+		if err := setupDefaultWindowsChain(g); err != nil {
 			fmt.Fprintln(os.Stderr, "设置失败："+err.Error())
 			return 1
 		}
 		return 0
 	case "SetLaunch":
-		if err := setDefaultWindowsLaunch(dir, exe); err != nil {
+		if err := setDefaultWindowsLaunch(g); err != nil {
 			fmt.Fprintln(os.Stderr, "设置启动参数失败："+err.Error())
 			return 1
 		}
 		fmt.Println("仅设置启动参数，未下载或安装 DXVK。")
 		return 0
 	case "Check":
-		fmt.Println(exe)
+		fmt.Println(g.Exe)
 		return 0
 	case "Dx11":
-		fmt.Printf("Confirm native D3D11 setup for: %s\n", exe)
+		fmt.Printf("Confirm native D3D11 setup for: %s\n", g.Exe)
 		return 0
 	case "Dxvk":
 		return windowsDXVKInfo()
@@ -436,13 +472,13 @@ func runWindowsAction(game, action, logPath string, seconds int) int {
 		fmt.Println("LogPath:", logPath)
 		return 0
 	case "Launch":
-		cmd := exec.Command(exe, flagD3D11)
-		cmd.Dir = dir
+		cmd := exec.Command(g.Exe, g.Args...)
+		cmd.Dir = g.InstallDir
 		if err := cmd.Start(); err != nil {
 			fmt.Fprintln(os.Stderr, "启动失败："+err.Error())
 			return 1
 		}
-		fmt.Printf("已启动：%s %s\n", exe, flagD3D11)
+		fmt.Printf("已启动：%s %s\n", g.Exe, strings.Join(g.Args, " "))
 		return 0
 	default:
 		return 2

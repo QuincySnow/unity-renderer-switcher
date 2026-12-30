@@ -1,6 +1,6 @@
 # Unity Renderer Switcher
 
-针对 Windows Unity 游戏的 D3D11 启动切换工具。**Linux 使用 Bottles**；Linux 模式只把指定游戏的启动参数设为 `-force-d3d11`，不关闭 DXVK、不改 Wine 前缀里的 DLL。所有平台逻辑均为 Go 实现，不再附带 bat / sh / PowerShell / Python 脚本。
+针对 Windows Unity / Unreal Engine 游戏的 D3D11 启动切换工具。**Linux 使用 Bottles**；Linux 模式只把指定游戏的启动参数设为 `-force-d3d11`，不关闭 DXVK、不改 Wine 前缀里的 DLL。所有平台逻辑均为 Go 实现，不再附带 bat / sh / PowerShell / Python 脚本。
 
 ## 构建
 
@@ -63,6 +63,16 @@ UnityRenderer.exe --game "D:\Games\某 Unity 游戏" --action Restore
 
 `--action` 支持 `Check`、`Dx11`、`Dxvk`、`DxvkLog`、`Restore`、`Launch`、`InstallDxvk`、`SetLaunch`；`InstallDxvk` 会安装 DXVK、创建默认 D3D11+DXVK 启动快捷方式并启用“禁用全屏优化”，`SetLaunch` 只创建 `-force-d3d11` 启动快捷方式、启用“禁用全屏优化”而不改动 DXVK，`Launch` 直接以 `-force-d3d11` 启动游戏，`Check` 会显示禁用全屏优化状态，`Restore` 会移除本工具安装的 DXVK、快捷方式、记录以及本工具添加的禁用全屏优化标记，并把 `*.unity-renderer.bak` 备份还原为 `d3d11.dll` / `dxgi.dll`。非当前系统的模式可显式使用 `unity-renderer-switcher bottles ...` 或 `unity-renderer-switcher windows ...`。
 
+### Unreal Engine 游戏
+
+同一套 Windows 命令也识别打包后的 Unreal Engine 游戏：
+
+- **入口解析**：包根目录需有 `Engine\`（含 `Binaries` / `Config` / `Content` 之一）和 `<Project>\Binaries\Win64\*-Win64-Shipping.exe`。传入目录、根目录的 bootstrap exe 或真正的 shipping exe 都会解析到 **shipping exe**；也兼容 `Binaries\Win64` 缺失、游戏 exe 直接放在根目录的布局。多个候选且无法区分时会拒绝。
+- **D3D11 判定**：只认打包时 cook 进 `PCD3D_SM5` 着色器的游戏。检查散装的 `Engine\GlobalShaderCache-PCD3D_SM5.bin` / `Content\ShaderArchive-*-PCD3D_SM5-*.ushaderbytecode`，也会检查包根目录的 `Manifest_*.txt` 以及 `Content\Paks` 里的 `.utoc`（读取索引）和 `.pak`（读取末尾 8 MB 索引）。找不到任何 SM5 证据就判定**不支持 D3D11**，直接跳过、不创建快捷方式也不改任何文件；有证据才会设置参数。
+- **启动参数**：`-d3d11`（Unreal 的 D3D11 RHI 开关，不是 Unity 的 `-force-d3d11`）。
+- **目录**：DXVK 的 `d3d11.dll` / `dxgi.dll` 安装到 shipping exe 所在目录（即 `<Project>\Binaries\Win64`，DLL 搜索跟着真实 exe 走），启动快捷方式却是放在包根目录，`--action Launch` 也直接启动 shipping exe。安装记录里的 `shortcut_dir` 记录快捷方式目录，`Restore` 会一起清理。禁用全屏优化标记加在 shipping exe 上。
+- **验证**：静态判定只说明打包时带了 DX11 着色器，实际是否切过去要看游戏日志里的 `LogD3D11RHI` / `Chosen D3D11 Adapter`；若启动报 `global shader cache ... missing` 或 `not configured to support it`，用 `Restore` 还原即可。
+
 ### 下载 DXVK / 回退
 
 主菜单 `1`（完整安装 DXVK + 启动参数）或 `--action InstallDxvk` 会通过 GitHub API 获取 `doitsujin/dxvk` 最新正式版，优先校验发布资源提供的 SHA-256 摘要，按游戏 exe 的 PE 架构选择 `x64` / `x32` 目录中的 `d3d11.dll` 与 `dxgi.dll` 安装到游戏 exe 同目录。已有的原 DLL 会先备份为 `*.unity-renderer.bak`（不会把已有 DXVK 当原文件备份），安装记录写入 `.unity-renderer-dxvk.json`，同时记录快捷方式和 `-force-d3d11` 启动参数，供 `Restore` / 主菜单 `4` 清理回退。主菜单 `2`（Linux 走 Bottles）在 Windows 上以及 `--action SetLaunch` 只写入同一份启动快捷方式/参数记录，并启用禁用全屏优化，不下载或改动 DXVK DLL。下载与安装需要连接 GitHub；如网络不可用，仍可手动从官方 [DXVK releases](https://github.com/doitsujin/dxvk/releases) 下载并放入游戏副本目录。
@@ -76,7 +86,7 @@ UnityRenderer.exe --game "D:\Games\某 Unity 游戏" --action Restore
 
 ## 实现说明
 
-所有逻辑都在 Go 中：Linux 使用 `gopkg.in/yaml.v3` 保留并修改 `bottle.yml` 的字段，同时记录可回退的 JSON 日志；Windows 的 Unity 布局识别、PE 校验、SHA-256 清理、备份还原和全屏优化兼容性标记均为纯 Go，不依赖 PowerShell、Bash 或 Python。
+所有逻辑都在 Go 中：Linux 使用 `gopkg.in/yaml.v3` 保留并修改 `bottle.yml` 的字段，同时记录可回退的 JSON 日志；Windows 的 Unity / Unreal 布局识别、PE 校验、SHA-256 清理、备份还原和全屏优化兼容性标记均为纯 Go，不依赖 PowerShell、Bash 或 Python。
 
 ## 项目结构
 
@@ -90,6 +100,7 @@ internal/fsutil/              文件替换与 SHA-256 工具
 internal/shortcut/            Windows 快捷方式（COM / 回退实现）
 internal/testutil/            测试辅助
 internal/unity/               Unity 目录与 PE 识别
+internal/unreal/              Unreal Engine 布局识别与 D3D11 (PCD3D_SM5) 判定
 internal/windows/             Windows 游戏检测与启动链路
 bin/                          构建产物（已忽略）
 ```

@@ -54,8 +54,17 @@ type Manifest struct {
 	Version                        string            `json:"version,omitempty"`
 	Files                          map[string]string `json:"files"`
 	Shortcut                       string            `json:"shortcut,omitempty"`
+	ShortcutDir                    string            `json:"shortcut_dir,omitempty"` // empty means the manifest directory
 	LaunchArgs                     []string          `json:"launch_args,omitempty"`
 	DisableFullscreenOptimizations bool              `json:"disable_fullscreen_optimizations,omitempty"`
+}
+
+// ShortcutDirectory returns the folder holding this tool's launch shortcut.
+func (m Manifest) ShortcutDirectory(manifestDir string) string {
+	if m.ShortcutDir != "" {
+		return m.ShortcutDir
+	}
+	return manifestDir
 }
 
 func InstallLatest(gameDir, exePath string) error {
@@ -286,7 +295,7 @@ func RemoveManifestShortcut(dir string, manifest Manifest) error {
 	if !shortcut.SafeShortcutName(manifest.Shortcut) {
 		return nil
 	}
-	err := os.Remove(filepath.Join(dir, manifest.Shortcut))
+	err := os.Remove(filepath.Join(manifest.ShortcutDirectory(dir), manifest.Shortcut))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -361,10 +370,11 @@ func installDXVKFiles(gameDir, payloadDir, version, arch string) error {
 	}
 	existing, _ := ReadManifest(gameDir)
 	manifest := Manifest{
-		Version:    version,
-		Files:      map[string]string{},
-		Shortcut:   existing.Shortcut,
-		LaunchArgs: existing.LaunchArgs,
+		Version:     version,
+		Files:       map[string]string{},
+		Shortcut:    existing.Shortcut,
+		ShortcutDir: existing.ShortcutDir,
+		LaunchArgs:  existing.LaunchArgs,
 	}
 	for _, name := range []string{"d3d11.dll", "dxgi.dll"} {
 		cur := filepath.Join(gameDir, name)
