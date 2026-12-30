@@ -66,6 +66,7 @@ func hasUnityDataArchive(dataDir string) bool {
 
 // HasUnityLayout checks the <Name>.exe + <Name>_Data + UnityPlayer.dll layout.
 // Both Mono (Managed/UnityEngine*.dll) and IL2CPP (GameAssembly.dll + il2cpp_data) builds are accepted.
+// ScriptingAssemblies.json / boot.config are not required: older Unity builds ship neither.
 func HasUnityLayout(dir, base string) bool {
 	dataDir := filepath.Join(dir, base+"_Data")
 	if !IsDir(dataDir) || !IsFile(filepath.Join(dir, "UnityPlayer.dll")) {
@@ -73,11 +74,6 @@ func HasUnityLayout(dir, base string) bool {
 	}
 	if !hasUnityDataArchive(dataDir) {
 		return false
-	}
-	for _, name := range []string{"ScriptingAssemblies.json", "boot.config"} {
-		if !IsFile(filepath.Join(dataDir, name)) {
-			return false
-		}
 	}
 	if hasUnityEngineDLL(filepath.Join(dataDir, "Managed")) {
 		return true

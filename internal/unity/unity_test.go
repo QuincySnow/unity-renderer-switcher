@@ -95,6 +95,32 @@ func TestFindNativeExesSingleArchive(t *testing.T) {
 	}
 }
 
+// Older Unity builds have no ScriptingAssemblies.json (and sometimes no boot.config).
+func TestFindNativeExesWithoutScriptingAssemblies(t *testing.T) {
+	dir := t.TempDir()
+	data := filepath.Join(dir, "OldGame_Data")
+	if err := os.MkdirAll(filepath.Join(data, "Managed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "globalgamemanagers"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "Managed", "UnityEngine.dll"), []byte("Unity"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "UnityPlayer.dll"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "OldGame.exe")
+	if err := os.WriteFile(exe, testutil.PeStub(0x8664), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := FindNativeExes(dir)
+	if len(got) != 1 || got[0] != exe {
+		t.Fatalf("FindNativeExes older Unity = %v, want [%s]", got, exe)
+	}
+}
+
 func TestFindNativeExesRejectsNoUnityData(t *testing.T) {
 	dir := t.TempDir()
 	data := filepath.Join(dir, "Game_Data")
