@@ -7,25 +7,25 @@
 需要 Go 1.22 或更新版本（首次构建会通过 Go module 拉取 `gopkg.in/yaml.v3`）：
 
 ```bash
-go build -o unity-renderer-switcher .
+go build -o bin/unity-renderer-switcher ./cmd/unity-renderer-switcher
 ```
 
 交叉编译 Windows 可执行文件：
 
 ```bash
-GOOS=windows GOARCH=amd64 go build -o UnityRenderer.exe .
+GOOS=windows GOARCH=amd64 go build -o bin/UnityRenderer.exe ./cmd/unity-renderer-switcher
 ```
 
 ## Linux · Bottles
 
 直接运行 `./unity-renderer-switcher` 会显示 `1/2/3/4` 交互菜单：
 
-1. 为游戏安装 DXVK 并设置为 D3D11（Windows 默认链路）
-2. 仅设置启动参数（Linux 走 Bottles；Windows 只创建带 `-force-d3d11` 的启动快捷方式，不安装 DXVK）
+1. 为游戏安装 DXVK 并设置为 D3D11（Windows 默认链路，含禁用全屏优化）
+2. 仅设置启动参数（Linux 走 Bottles；Windows 创建带 `-force-d3d11` 的启动快捷方式并禁用全屏优化，不安装 DXVK）
 3. 查看当前状态
 4. 还原 / 移除本工具设置
 
-选项 `2` 会检查当前系统：Linux 进入 Bottles 的启动参数设置；Windows 只设置启动参数，不下载或改动 DXVK DLL。Flatpak 用户要能在终端看到 Bottles 数据目录，或用 `--data-dir` 指定：
+选项 `2` 会检查当前系统：Linux 进入 Bottles 的启动参数设置；Windows 只设置启动参数、创建 `-force-d3d11` 快捷方式并写入该 exe 的“禁用全屏优化”兼容性标记（`DISABLEDXMAXIMIZEDWINDOWEDMODE`），不下载或改动 DXVK DLL。Flatpak 用户要能在终端看到 Bottles 数据目录，或用 `--data-dir` 指定：
 
 ```bash
 ./unity-renderer-switcher
@@ -49,7 +49,7 @@ Flatpak 默认数据目录通常是 `~/.var/app/com.usebottles.bottles/data/bott
 UnityRenderer.exe 1 "D:\Games\某 Unity 游戏"
 ```
 
-不传参数时会显示交互菜单。主菜单选项 `1`（以及 `UnityRenderer.exe 1 "D:\Games\某 Unity 游戏"`）会为游戏从 [doitsujin/dxvk](https://github.com/doitsujin/dxvk) 下载并安装 DXVK（`d3d11.dll` + `dxgi.dll`），同时设置 D3D11 启动参数 `-force-d3d11`，并在游戏目录创建带该参数的启动快捷方式 `*_D3D11.lnk`；之后通过该快捷方式打开游戏，默认就是 D3D11 + DXVK 链路。建议先备份游戏副本；不要把 DXVK 的 `dxgi.dll` 当作兼容所有驱动的保证，也不要在反作弊游戏里装未经验证的替代 DLL。
+不传参数时会显示交互菜单。主菜单选项 `1`（以及 `UnityRenderer.exe 1 "D:\Games\某 Unity 游戏"`）会为游戏从 [doitsujin/dxvk](https://github.com/doitsujin/dxvk) 下载并安装 DXVK（`d3d11.dll` + `dxgi.dll`），同时设置 D3D11 启动参数 `-force-d3d11`，并在游戏目录创建带该参数的启动快捷方式 `*_D3D11.lnk`，同时给游戏 exe 启用“禁用全屏优化”；之后通过该快捷方式打开游戏，默认就是 D3D11 + DXVK 链路。建议先备份游戏副本；不要把 DXVK 的 `dxgi.dll` 当作兼容所有驱动的保证，也不要在反作弊游戏里装未经验证的替代 DLL。
 
 Windows 辅助动作也可用参数调用：
 
@@ -61,11 +61,11 @@ UnityRenderer.exe --game "D:\Games\某 Unity 游戏" --action Launch
 UnityRenderer.exe --game "D:\Games\某 Unity 游戏" --action Restore
 ```
 
-`--action` 支持 `Check`、`Dx11`、`Dxvk`、`DxvkLog`、`Restore`、`Launch`、`InstallDxvk`、`SetLaunch`；`InstallDxvk` 会安装 DXVK 并创建默认 D3D11+DXVK 启动快捷方式，`SetLaunch` 只创建 `-force-d3d11` 启动快捷方式而不改动 DXVK，`Launch` 直接以 `-force-d3d11` 启动游戏，`Restore` 会移除本工具安装的 DXVK、快捷方式和记录，并把 `*.unity-renderer.bak` 备份还原为 `d3d11.dll` / `dxgi.dll`。非当前系统的模式可显式使用 `unity-renderer-switcher bottles ...` 或 `unity-renderer-switcher windows ...`。
+`--action` 支持 `Check`、`Dx11`、`Dxvk`、`DxvkLog`、`Restore`、`Launch`、`InstallDxvk`、`SetLaunch`；`InstallDxvk` 会安装 DXVK、创建默认 D3D11+DXVK 启动快捷方式并启用“禁用全屏优化”，`SetLaunch` 只创建 `-force-d3d11` 启动快捷方式、启用“禁用全屏优化”而不改动 DXVK，`Launch` 直接以 `-force-d3d11` 启动游戏，`Check` 会显示禁用全屏优化状态，`Restore` 会移除本工具安装的 DXVK、快捷方式、记录以及本工具添加的禁用全屏优化标记，并把 `*.unity-renderer.bak` 备份还原为 `d3d11.dll` / `dxgi.dll`。非当前系统的模式可显式使用 `unity-renderer-switcher bottles ...` 或 `unity-renderer-switcher windows ...`。
 
 ### 下载 DXVK / 回退
 
-主菜单 `1`（完整安装 DXVK + 启动参数）或 `--action InstallDxvk` 会通过 GitHub API 获取 `doitsujin/dxvk` 最新正式版，优先校验发布资源提供的 SHA-256 摘要，按游戏 exe 的 PE 架构选择 `x64` / `x32` 目录中的 `d3d11.dll` 与 `dxgi.dll` 安装到游戏 exe 同目录。已有的原 DLL 会先备份为 `*.unity-renderer.bak`（不会把已有 DXVK 当原文件备份），安装记录写入 `.unity-renderer-dxvk.json`，同时记录快捷方式和 `-force-d3d11` 启动参数，供 `Restore` / 主菜单 `4` 清理回退。主菜单 `2`（Linux 走 Bottles）在 Windows 上以及 `--action SetLaunch` 只写入同一份启动快捷方式/参数记录，不下载或改动 DXVK DLL。下载与安装需要连接 GitHub；如网络不可用，仍可手动从官方 [DXVK releases](https://github.com/doitsujin/dxvk/releases) 下载并放入游戏副本目录。
+主菜单 `1`（完整安装 DXVK + 启动参数）或 `--action InstallDxvk` 会通过 GitHub API 获取 `doitsujin/dxvk` 最新正式版，优先校验发布资源提供的 SHA-256 摘要，按游戏 exe 的 PE 架构选择 `x64` / `x32` 目录中的 `d3d11.dll` 与 `dxgi.dll` 安装到游戏 exe 同目录。已有的原 DLL 会先备份为 `*.unity-renderer.bak`（不会把已有 DXVK 当原文件备份），安装记录写入 `.unity-renderer-dxvk.json`，同时记录快捷方式和 `-force-d3d11` 启动参数，供 `Restore` / 主菜单 `4` 清理回退。主菜单 `2`（Linux 走 Bottles）在 Windows 上以及 `--action SetLaunch` 只写入同一份启动快捷方式/参数记录，并启用禁用全屏优化，不下载或改动 DXVK DLL。下载与安装需要连接 GitHub；如网络不可用，仍可手动从官方 [DXVK releases](https://github.com/doitsujin/dxvk/releases) 下载并放入游戏副本目录。
 
 主菜单 `4`、数字参数 `4` 以及 `--action Restore` 会移除本工具安装的 DXVK，并兼容以下 DXVK 3.2.1 x64 的 **SHA-256 匹配**旧文件；不匹配的文件不会删除：
 
@@ -76,6 +76,22 @@ UnityRenderer.exe --game "D:\Games\某 Unity 游戏" --action Restore
 
 ## 实现说明
 
-所有逻辑都在 Go 中：Linux 使用 `gopkg.in/yaml.v3` 保留并修改 `bottle.yml` 的字段，同时记录可回退的 JSON 日志；Windows 的 Unity 布局识别、PE 校验、SHA-256 清理和备份还原均为纯 Go，不依赖 PowerShell、Bash 或 Python。
+所有逻辑都在 Go 中：Linux 使用 `gopkg.in/yaml.v3` 保留并修改 `bottle.yml` 的字段，同时记录可回退的 JSON 日志；Windows 的 Unity 布局识别、PE 校验、SHA-256 清理、备份还原和全屏优化兼容性标记均为纯 Go，不依赖 PowerShell、Bash 或 Python。
+
+## 项目结构
+
+```text
+cmd/unity-renderer-switcher/  程序入口与交互菜单
+internal/bottles/             Linux / Bottles 配置修改
+internal/cli/                 交互输入与用法文本
+internal/compat/              Windows 全屏优化兼容性标记
+internal/dxvk/                DXVK 下载、安装、校验与还原
+internal/fsutil/              文件替换与 SHA-256 工具
+internal/shortcut/            Windows 快捷方式（COM / 回退实现）
+internal/testutil/            测试辅助
+internal/unity/               Unity 目录与 PE 识别
+internal/windows/             Windows 游戏检测与启动链路
+bin/                          构建产物（已忽略）
+```
 
 > 备份完整的游戏副本和 Bottles 配置；不要在未备份的原版目录上直接尝试实验性 DLL。不要将此工具用于反作弊保护的安装；它不是反作弊绕过或稳定的跨引擎通用转换器。

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"unity-renderer-switcher/internal/cli"
+	"unity-renderer-switcher/internal/compat"
 	"unity-renderer-switcher/internal/dxvk"
 	"unity-renderer-switcher/internal/fsutil"
 	"unity-renderer-switcher/internal/shortcut"
@@ -229,6 +230,17 @@ func setDefaultWindowsLaunch(gameDir, exe string) error {
 	if err := shortcut.WriteWindowsShortcut(shortcutPath, exe, gameDir, args); err != nil {
 		return err
 	}
+	addedFullscreen, err := compat.DisableFullscreenOptimizations(exe)
+	if err != nil {
+		return fmt.Errorf("禁用全屏优化失败：%w", err)
+	}
+	if addedFullscreen {
+		manifest.DisableFullscreenOptimizations = true
+	}
+	hasFullscreen, err := compat.HasDisableFullscreenOptimizations(exe)
+	if err != nil {
+		return fmt.Errorf("检查禁用全屏优化状态失败：%w", err)
+	}
 	manifest.Shortcut = shortcutName
 	manifest.LaunchArgs = args
 	if err := dxvk.WriteManifest(gameDir, manifest); err != nil {
@@ -236,6 +248,11 @@ func setDefaultWindowsLaunch(gameDir, exe string) error {
 	}
 	fmt.Printf("已设置默认 D3D11 启动参数：%s\n", strings.Join(args, " "))
 	fmt.Printf("已创建启动快捷方式：%s\n", shortcutPath)
+	if hasFullscreen {
+		fmt.Println("已启用禁用全屏优化（DISABLEDXMAXIMIZEDWINDOWEDMODE）。")
+	} else {
+		fmt.Println("未启用禁用全屏优化。")
+	}
 	if len(manifest.Files) > 0 {
 		fmt.Println("之后通过该快捷方式打开游戏，默认使用 D3D11 + DXVK 链路。")
 	} else {
@@ -245,7 +262,7 @@ func setDefaultWindowsLaunch(gameDir, exe string) error {
 }
 
 func CheckStatus(game string) int {
-	_, dir, code, ok := resolveWindowsGame(game)
+	exe, dir, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
 	}
@@ -305,18 +322,27 @@ func CheckStatus(game string) int {
 			fmt.Printf("备份：%s.unity-renderer.bak 存在\n", name)
 		}
 	}
+	hasFullscreen, err := compat.HasDisableFullscreenOptimizations(exe)
+	if err != nil {
+		fmt.Println("禁用全屏优化：读取失败（" + err.Error() + "）")
+	} else if hasFullscreen {
+		fmt.Println("禁用全屏优化：已启用")
+	} else {
+		fmt.Println("禁用全屏优化：未启用")
+	}
 	return 0
 }
 
 func RestoreGame(game string) int {
-	_, dir, code, ok := resolveWindowsGame(game)
+	exe, dir, code, ok := resolveWindowsGame(game)
 	if !ok {
 		return code
 	}
-	return restoreWindowsAt(dir)
+	return restoreWindowsAt(dir, exe)
 }
 
-func restoreWindowsAt(dir string) int {
+func restoreWindowsAt(dir, exe string) int {
+	manifest, manifestErr := dxvk.ReadManifest(dir)
 	if _, err := os.Stat(filepath.Join(dir, dxvk.ManifestFile)); errors.Is(err, os.ErrNotExist) {
 		if err := dxvk.Cleanup(dir, dxvk.DefaultHashes); err != nil {
 			fmt.Fprintln(os.Stderr, "恢复失败："+err.Error())
@@ -326,6 +352,16 @@ func restoreWindowsAt(dir string) int {
 	if err := dxvk.RestoreBackups(dir); err != nil {
 		fmt.Fprintln(os.Stderr, "恢复失败："+err.Error())
 		return 1
+	}
+	if manifestErr == nil && manifest.DisableFullscreenOptimizations {
+		removed, err := compat.RemoveDisableFullscreenOptimizations(exe)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "恢复禁用全屏优化失败："+err.Error())
+			return 1
+		}
+		if removed {
+			fmt.Println("已移除禁用全屏优化。")
+		}
 	}
 	fmt.Println("已还原 / 移除本工具的 Windows DXVK 与默认启动设置。")
 	return 0
@@ -368,7 +404,7 @@ func runWindowsAction(game, action, logPath string, seconds int) int {
 	dir := filepath.Dir(exe)
 	switch action {
 	case "Restore":
-		return restoreWindowsAt(dir)
+		return restoreWindowsAt(dir, exe)
 	case "InstallDxvk":
 		if err := setupDefaultWindowsChain(dir, exe); err != nil {
 			fmt.Fprintln(os.Stderr, "设置失败："+err.Error())

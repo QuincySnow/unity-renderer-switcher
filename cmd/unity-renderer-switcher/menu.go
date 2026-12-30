@@ -15,8 +15,8 @@ import (
 func runMainMenu() int {
 	reader := bufio.NewReader(os.Stdin)
 	fmt.Println("Unity Renderer Switcher")
-	fmt.Println("1. 为游戏安装 DXVK 并设置为 D3D11（默认链路）")
-	fmt.Println("2. 仅设置启动参数（Linux: Bottles；Windows: 启动快捷方式）")
+	fmt.Println("1. 为游戏安装 DXVK 并设置为 D3D11（默认链路，禁用全屏优化）")
+	fmt.Println("2. 仅设置启动参数（Linux: Bottles；Windows: 快捷方式 + 禁用全屏优化）")
 	fmt.Println("3. 查看当前状态")
 	fmt.Println("4. 还原 / 移除本工具设置")
 	for {

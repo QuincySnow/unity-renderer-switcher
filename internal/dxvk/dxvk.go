@@ -51,10 +51,11 @@ type dxvkRelease struct {
 }
 
 type Manifest struct {
-	Version    string            `json:"version,omitempty"`
-	Files      map[string]string `json:"files"`
-	Shortcut   string            `json:"shortcut,omitempty"`
-	LaunchArgs []string          `json:"launch_args,omitempty"`
+	Version                        string            `json:"version,omitempty"`
+	Files                          map[string]string `json:"files"`
+	Shortcut                       string            `json:"shortcut,omitempty"`
+	LaunchArgs                     []string          `json:"launch_args,omitempty"`
+	DisableFullscreenOptimizations bool              `json:"disable_fullscreen_optimizations,omitempty"`
 }
 
 func InstallLatest(gameDir, exePath string) error {
